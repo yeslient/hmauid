@@ -167,15 +167,16 @@ static unsigned int patch_entries(tosya_syscall_t *table, struct hook_entry *e,
 		}
 		done++;
 		orig = slot[0];
+		/* Publish the trampoline target before the syscall slot can call ours. */
+		WRITE_ONCE(e[i].orig, orig);
 		if (tosya_patch_text(slot, &e[i].ours, sizeof(tosya_syscall_t),
 				     true) ||
 		    slot[0] != e[i].ours) {
 			pr_warn("tosya: patching syscall %u failed\n", e[i].nr);
-			e[i].orig = NULL;
+			WRITE_ONCE(e[i].orig, NULL);
 			tosya_status_note(-EIO);
 			return required ? i : done - 1;
 		}
-		e[i].orig = orig;
 	}
 	return done;
 }

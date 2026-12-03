@@ -127,17 +127,40 @@ void report_status(std::string_view text) {
   if (!touched)
     return;
 
-  const auto tmp = dir / "module.prop.tmp";
+  std::string tmp_pattern = (dir / "module.prop.tmp.XXXXXX").string();
+  std::vector<char> tmp_name(tmp_pattern.begin(), tmp_pattern.end());
+  tmp_name.push_back('\0');
+  const int fd = ::mkstemp(tmp_name.data());
+  if (fd < 0) {
+    Log::warn("could not create a temporary status file for {}", prop.string());
+    return;
+  }
+  const auto tmp = std::filesystem::path{tmp_name.data()};
+  std::error_code cleanup_ec;
+  const auto discard_tmp = [&] { std::filesystem::remove(tmp, cleanup_ec); };
+  if (::close(fd) != 0) {
+    discard_tmp();
+    Log::warn("could not close a temporary status file for {}", prop.string());
+    return;
+  }
   {
     std::ofstream out(tmp, std::ios::trunc);
-    if (!out)
+    if (!out) {
+      discard_tmp();
       return;
+    }
     for (const auto &l : lines)
       out << l << "\n";
+    out.flush();
+    const bool wrote = static_cast<bool>(out);
+    out.close();
+    if (!wrote || !out) {
+      discard_tmp();
+      Log::warn("could not write complete status to {}", prop.string());
+      return;
+    }
   }
-  /* Mode the tmp before it lands: after the rename the 0666 a fresh inode
-   * gets is a world-writable status file, and the window between rename and
-   * a later chmod is exactly the window that matters. */
+  /* The temporary file starts at 0600; set its final mode before it lands. */
   std::error_code pec;
   std::filesystem::permissions(tmp,
                                std::filesystem::perms::owner_read |
@@ -145,21 +168,19 @@ void report_status(std::string_view text) {
                                    std::filesystem::perms::group_read |
                                    std::filesystem::perms::others_read,
                                pec);
+  if (pec) {
+    discard_tmp();
+    Log::warn("could not set permissions on status temporary file: {}",
+              pec.message());
+    return;
+  }
   std::error_code ec;
   std::filesystem::rename(tmp, prop, ec);
   if (ec) {
+    discard_tmp();
     Log::warn("could not update {}: {}", prop.string(), ec.message());
     return;
   }
-  /* The rename lands the file with whatever mode the umask handed the new
-   * inode (0666 here) -- world-writable, and the description is a status line
-   * root writes for the manager to read. */
-  std::filesystem::permissions(prop,
-                               std::filesystem::perms::owner_read |
-                                   std::filesystem::perms::owner_write |
-                                   std::filesystem::perms::group_read |
-                                   std::filesystem::perms::others_read,
-                               ec);
   last = wanted;
 }
 

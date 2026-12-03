@@ -2,6 +2,7 @@
 // The real Syncer is linked with fake netlink/status/watcher boundaries.
 #include "sync.hpp"
 #include "status.hpp"
+#include "apk_collector.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -153,6 +154,14 @@ void apk_paths()
 		{ "odd", root / "odd" },	   { "split", root / "split" },
 		{ "alias", root / "direct.apk" },  { "gone", root / "absent" }
 	};
+	const auto scan = collect_apks(nullptr, sync.callers_, sync.code_dirs_);
+	assert(!scan.complete && scan.entries.size() == 3);
+	assert(!sync.publish_code_dirs());
+	assert(batches.empty() && retries == 1);
+	// Once the input no longer requests unresolved paths, the same valid
+	// direct, named and single-APK layouts publish with alias deduplication.
+	sync.callers_.erase("split");
+	sync.callers_.erase("gone");
 	assert(sync.publish_code_dirs());
 	assert(batches.size() == 1 && batches[0].size() == 3);
 	trace("apk-resolution-and-dedup");
@@ -178,6 +187,34 @@ void package_xml(bool extra = false)
 		       (root / "new").string() + "\"/>";
 	}
 	write(root / "packages.xml", xml + "</packages>");
+}
+
+void incomplete_apk_scan_preserves_published_set()
+{
+	reset();
+	fs::remove_all(root / "users");
+	fs::create_directories(root / "users/0");
+	write(root / "state/token", std::string(16, 't'));
+	write(root / "config.json", R"({"configVersion":4,"scope":{
+"com.example.caller":{"extraAppList":["com.example.target"]}}})");
+	package_xml();
+	Syncer sync{ once_config() };
+	sync.sync_now();
+	assert(sync.sync_ok_ && batches.size() == 1 &&
+	       batches.front().size() == 3);
+
+	reset();
+	const auto missing = root / "com.example.target/base.apk";
+	const auto held = root / "held.apk";
+	fs::rename(missing, held);
+	sync.sync_now();
+	assert(!sync.sync_ok_ && retries == 1 && batches.empty());
+
+	reset();
+	fs::rename(held, missing);
+	sync.sync_now();
+	assert(sync.sync_ok_ && batches.empty());
+	trace("incomplete-apk-scan-keeps-confirmed-set");
 }
 
 void orchestration()
@@ -314,6 +351,91 @@ void failure_boundaries()
 	assert(empty.sync_ok_ && policies.size() == 1 &&
 	       policies.front().empty());
 	trace("new-daemon-publishes-empty-policy");
+}
+
+void uncertain_rule_ack_recovery()
+{
+	const auto config_a = R"({"configVersion":4,"scope":{
+"com.example.caller":{"extraAppList":["com.example.target"]}}})";
+	const auto config_b = R"({"configVersion":4,"scope":{
+"com.example.caller":{"extraAppList":["com.example.new"]}}})";
+	fs::create_directories(root / "users/0");
+	fs::create_directories(root / "users/999");
+	write(root / "state/token", std::string(16, 't'));
+
+	reset();
+	package_xml();
+	write(root / "config.json", config_a);
+	Syncer policy_sync{ once_config() };
+	policy_sync.sync_now();
+	const auto policy_a = policy_sync.pushed_;
+	assert(policy_sync.policy_pushed_ && !policy_a.empty());
+
+	reset();
+	package_xml(true);
+	write(root / "config.json", config_b);
+	policy_accept =
+		false; // The fake kernel applies B, but its END ACK is lost.
+	policy_sync.sync_now();
+	assert(!policy_sync.policy_pushed_ && policies.size() == 1 &&
+	       policies.front() != policy_a);
+	reset();
+	package_xml();
+	write(root / "config.json", config_a);
+	policy_sync.sync_now();
+	assert(policy_sync.policy_pushed_ && policies.size() == 1 &&
+	       policies.front() == policy_a);
+	trace("lost-policy-ack-then-revert-republishes");
+
+	reset();
+	package_xml();
+	write(root / "config.json", config_a);
+	Syncer names_sync{ once_config() };
+	names_sync.sync_now();
+	assert(names_sync.names_pushed_ && names_sync.pushed_token_);
+
+	reset();
+	package_xml(true);
+	write(root / "config.json", config_b);
+	names_accept = false; // Names END may apply despite the lost reply.
+	names_sync.sync_now();
+	assert(!names_sync.names_pushed_ && !names_sync.pushed_token_ &&
+	       names.size() == 1);
+	reset();
+	package_xml();
+	write(root / "config.json", config_a);
+	names_sync.sync_now();
+	assert(names_sync.names_pushed_ && names_sync.pushed_token_ &&
+	       names.size() == 1 && names.front().size() == 2);
+	trace("lost-names-ack-then-revert-republishes");
+}
+
+void same_count_user_replacement_refreshes()
+{
+	reset();
+	fs::remove_all(root / "users");
+	fs::create_directories(root / "users/0");
+	fs::create_directories(root / "users/999");
+	write(root / "state/token", std::string(16, 't'));
+	write(root / "config.json", R"({"configVersion":4,"scope":{
+"com.example.caller":{"extraAppList":["com.example.target"]}}})");
+	package_xml();
+	Syncer sync{ once_config() };
+	sync.sync_now();
+	assert((sync.names_pushed_ &&
+		*sync.users_seen_ == std::vector<std::uint32_t>{ 0, 999 }));
+
+	reset();
+	fs::remove(root / "users/999");
+	fs::create_directories(root / "users/10");
+	sync.sync_now();
+	assert(std::ranges::count(events, "refresh") == 1);
+	assert((sync.pushed_ ==
+		Pairs{ { 10001, 10002 }, { 1010001, 1010002 } }));
+	assert((*sync.users_seen_ == std::vector<std::uint32_t>{ 0, 10 }));
+	trace("same-count-user-replacement-refreshes");
+	fs::remove(root / "users/10");
+	fs::create_directories(root / "users/999");
 }
 
 void early_install_event()
@@ -484,10 +606,16 @@ DeviceGeometry read_device_config()
 
 int main()
 {
+	// Failure cases deliberately leave malformed inputs; every run starts fresh.
+	fs::remove_all(root);
+	fs::create_directories(root);
 	apk_state_machine();
 	apk_paths();
+	incomplete_apk_scan_preserves_published_set();
 	orchestration();
 	failure_boundaries();
+	uncertain_rule_ack_recovery();
+	same_count_user_replacement_refreshes();
 	early_install_event();
 	detail_logging();
 	std::cout << "sync flow: passed\n";

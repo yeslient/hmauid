@@ -442,33 +442,45 @@ static void scenario_reads(void)
 }
 
 /*
- * A record whose inode is gone is given back at the next push: the inode cache reclaimed it, so
- * nothing can reach the record through it, and the array it lives in stops growing with the
- * churn of installs and removals.
+ * Reclaiming an inode does not remove the installed APK identity. The index
+ * keeps it available for the next inode instance, and explicit DEL plus a later
+ * reclaim is what allows the record to retire.
  */
 static void scenario_reclaim(void)
 {
+	const u32 dev = tosya_encode_dev(g_sb.s_dev);
 	setup_a(1);
-	assert(shadow_arm(tosya_encode_dev(g_sb.s_dev), 100, 10123) == 0);
+	assert(shadow_arm(dev, 100, 10123) == 0);
 	tosya_apk_shadow_apply(g_a);
+	assert(tosya_apk_stream_finish() == 1);
 	assert(g_shadow_n == 1);
 
-	// The inode cache gives the inode up: the hook marks the record before the original runs.
+	// The inode cache gives up this inode instance, but the registered identity remains live.
 	tosya_apk_shadow_reclaim(g_a);
 	assert(g_shadow[0]->reclaimed);
-	assert(shadow_find(tosya_encode_dev(g_sb.s_dev), 100) == NULL);
+	assert(!g_shadow[0]->parked);
+	assert(index_get(dev, 100) == g_shadow[0]);
+	assert(tosya_apk_stream_finish() == 1);
+	assert(g_shadow_n == 1);
 
+	// Reinstantiating the same inode identity reuses the registration and its naming table.
+	free(g_a);
+	g_a = new_inode(&ops_a, 100, 1);
+	d_a.inode = g_a;
+	assert(tosya_apk_shadow_apply(g_a));
+	assert(!g_shadow[0]->reclaimed);
+	assert(g_a->i_fop == &g_shadow[0]->fops);
+	assert(open_through(g_a->i_fop, g_a) == 11);
+
+	// Once the package is deleted, reclaiming that inode lets the next stream retire it.
+	tosya_apk_shadow_reclaim(g_a);
+	shadow_drop_id(dev, 100);
 	assert(tosya_apk_stream_finish() == 0);
 	assert(g_shadow_n == 0);
-	assert(index_get(tosya_encode_dev(g_sb.s_dev), 100) == NULL);
-
-	// The file coming back is a new inode and a new record, not the freed one.
-	assert(shadow_arm(tosya_encode_dev(g_sb.s_dev), 100, 10123) == 0);
-	assert(g_shadow_n == 1);
-	assert(!g_shadow[0]->reclaimed);
-	tosya_apk_remove();
-	assert(g_shadow_n == 0);
-	fprintf(stderr, "shadow: reclaim PASS\n");
+	free(g_a);
+	g_a = NULL;
+	d_a.inode = NULL;
+	fprintf(stderr, "shadow: reclaim preserves and rearms identity PASS\n");
 }
 
 /*

@@ -73,6 +73,8 @@ void tosya_status_set_apks(unsigned int inodes, unsigned int expected,
 	g_status.apk_updates++;
 	if (failed == 0)
 		g_status.flags |= KAUX_F_APKS;
+	else
+		g_status.flags &= ~KAUX_F_APKS;
 }
 void tosya_status_set_hidden(unsigned int names, unsigned int guards)
 {

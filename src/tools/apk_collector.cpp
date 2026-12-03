@@ -13,43 +13,61 @@ namespace {
  * exactly one apk, or a base.apk among several. A split-only directory has
  * several parts and no base; naming the package after one part would put the
  * wrong inode in the table, so that one stays unregistered as before. */
-[[nodiscard]] std::filesystem::path apk_in(const std::filesystem::path &dir) {
+struct ApkPath {
+  std::filesystem::path path;
+  bool complete = true;
+};
+
+[[nodiscard]] ApkPath apk_in(const std::filesystem::path &dir) {
   std::error_code ec;
   std::filesystem::directory_iterator it{dir, ec};
   if (ec)
-    return {};
+    return {{}, false};
+  const std::filesystem::directory_iterator end;
   std::filesystem::path first;
   std::filesystem::path base;
   std::size_t count = 0;
-  for (const auto &entry : it) {
-    if (entry.path().extension() != ".apk")
-      continue;
-    std::error_code entry_ec;
-    if (!entry.is_regular_file(entry_ec) || entry_ec)
-      continue;
-    ++count;
-    if (count == 1)
-      first = entry.path();
-    if (entry.path().filename() == "base.apk")
-      base = entry.path();
+  bool complete = true;
+  while (it != end) {
+    const auto &entry = *it;
+    if (entry.path().extension() == ".apk") {
+      std::error_code entry_ec;
+      if (!entry.is_regular_file(entry_ec)) {
+        if (entry_ec)
+          complete = false;
+      } else {
+        ++count;
+        if (count == 1)
+          first = entry.path();
+        if (entry.path().filename() == "base.apk")
+          base = entry.path();
+      }
+    }
+    it.increment(ec);
+    if (ec)
+      return {{}, false};
   }
+  if (!complete)
+    return {{}, false};
   if (!base.empty())
-    return base;
+    return {base, true};
   if (count == 1)
-    return first;
-  return {};
+    return {first, true};
+  /* Multiple split files without base.apk, or no APK at all, are not a
+   * trustworthy empty result: retain the last published registration. */
+  return {{}, false};
 }
 
 } // namespace
 
-std::vector<ApkEntry> collect_apks(
+ApkCollection collect_apks(
     const PackageDb *packages,
     const std::map<std::string, std::uint32_t, std::less<>> &callers,
     std::map<std::string, std::filesystem::path, std::less<>> &code_dirs) {
-  std::vector<ApkEntry> entries;
+  ApkCollection result;
+  auto &entries = result.entries;
   entries.reserve(callers.size());
-  /* One entry per directory, even when several packages share a uid. */
-  /* One entry per apk file, even when several packages share a code dir. */
+  /* One entry per APK file, even when several packages share a code dir. */
   std::set<std::string, std::less<>> seen;
 
   /*
@@ -82,8 +100,10 @@ std::vector<ApkEntry> collect_apks(
         dir = code_dirs.find(name);
       }
     }
-    if (dir == code_dirs.end())
+    if (dir == code_dirs.end()) {
+      result.complete = false;
       continue;
+    }
     /*
      * The file a child opens first is its own base.apk, and that is the inode
      * whose open the kernel replaces, so the path to it is what goes up. A
@@ -98,16 +118,42 @@ std::vector<ApkEntry> collect_apks(
     std::error_code ec;
     auto apk = dir->second;
     if (!std::filesystem::is_regular_file(apk, ec)) {
+      if (ec) {
+        ++stat_missed;
+        result.complete = false;
+        continue;
+      }
       const auto base = apk / "base.apk";
       /* Append, not replace_extension: directory names carry dots
        * (com.xiaomi.macro), and replace_extension would cut the last one. */
       const auto named = apk / (apk.filename().string() + ".apk");
-      if (std::filesystem::is_regular_file(base, ec))
+      ec.clear();
+      if (std::filesystem::is_regular_file(base, ec)) {
         apk = base;
-      else if (std::filesystem::is_regular_file(named, ec))
-        apk = named;
-      else
-        apk = apk_in(apk);
+      } else {
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+          ++stat_missed;
+          result.complete = false;
+          continue;
+        }
+        ec.clear();
+        if (std::filesystem::is_regular_file(named, ec)) {
+          apk = named;
+        } else {
+          if (ec && ec != std::errc::no_such_file_or_directory) {
+            ++stat_missed;
+            result.complete = false;
+            continue;
+          }
+          const auto found = apk_in(apk);
+          if (!found.complete) {
+            ++stat_missed;
+            result.complete = false;
+            continue;
+          }
+          apk = found.path;
+        }
+      }
     }
     /* A directory that still resolves to no apk -- split-only code paths,
      * and directories that vanished between the database read and now. The
@@ -117,21 +163,24 @@ std::vector<ApkEntry> collect_apks(
      * rest. */
     if (!std::filesystem::is_regular_file(apk, ec)) {
       ++stat_missed;
+      result.complete = false;
       continue;
     }
     if (!seen.insert(apk.string()).second)
       continue;
     struct stat info{};
     if (::stat(apk.c_str(), &info) != 0) {
-      /* Not fatal for the batch, but silent would mean an identity that never
-       * comes back: say it, so a missing registration can be explained. */
+      /* A failed stat makes this scan incomplete; keep the published set
+       * until a retry can resolve every requested identity. */
       ++stat_missed;
+      result.complete = false;
       continue;
     }
     if (entries.size() >= kApkCollectionLimit) {
       Log::warn("{} apk entries collected; the {} limit left the rest "
                 "unregistered",
                 entries.size(), kApkCollectionLimit);
+      result.complete = false;
       break;
     }
     entries.push_back(ApkEntry{.path = apk.string(),
@@ -140,11 +189,11 @@ std::vector<ApkEntry> collect_apks(
                                .ino = static_cast<std::uint64_t>(info.st_ino)});
   }
   if (stat_missed != 0)
-    Log::warn("{} apk file(s) could not be stat'ed; they stay unregistered "
-              "until a later sync re-reads them",
+    Log::warn("{} apk file(s) could not be stat'ed; this scan is incomplete; "
+              "keeping the last published set until a later sync",
               stat_missed);
 
-  return entries;
+  return result;
 }
 
 } // namespace tosya

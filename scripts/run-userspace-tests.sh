@@ -17,4 +17,11 @@ for test in abx_reader packages_xml packages rules presets rule_sources policy_p
   "$CXX" "${flags[@]}" "scripts/${test}_test.cpp" "${objects[@]}" -lz -o "$out/$test"
   "$out/$test"
 done
+(
+  # A native filesystem is needed to verify Unix permissions under WSL.
+  status_dir=$(mktemp -d)
+  trap 'rm -rf -- "$status_dir"' EXIT
+  "$CXX" "${flags[@]}" scripts/status_test.cpp src/tools/status.cpp -lz -o "$status_dir/status"
+  "$status_dir/status"
+)
 python3 scripts/test-sync-flow.py

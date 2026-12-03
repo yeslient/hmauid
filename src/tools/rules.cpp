@@ -224,6 +224,8 @@ Pairs HmaRules::expand(const PackageDb &packages, const Presets &) const {
 
   if (scope_ != nullptr)
     for (const auto &[caller, entry] : scope_->items()) {
+      if (std::ranges::contains(kHmaKnownPackages, caller))
+        continue;
       append_pairs(
           pairs, packages, caller,
           [&](std::string_view target, std::uint32_t, bool target_is_system) {

@@ -110,8 +110,9 @@ private:
   /* The token the last confirmed names push carried: a regenerated one forces
    * a republish, because every mask is derived from it at publication. */
   std::optional<std::array<std::uint32_t, 4>> pushed_token_;
-  /* The user count the last names push ran with, for the refresh above. */
-  std::optional<std::size_t> users_seen_;
+  /* The user ids the last names publication covered, for directory refreshes.
+   */
+  std::optional<std::vector<std::uint32_t>> users_seen_;
   /* When the last pass started: boot churn commits packages.xml many times a
    * second, and the pass throttle coalesces them (see sync_now). */
   std::optional<std::chrono::steady_clock::time_point> last_pass_start_;

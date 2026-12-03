@@ -316,13 +316,13 @@ void Syncer::sync_now(std::string_view why) {
    * The names END re-resolves them; this covers the window where the users
    * changed and the names did not. The stamp commits only on success, so a
    * failed refresh is retried by the next pass instead of being swallowed. */
-  if (users_seen_ && *users_seen_ != users->size() && names_pushed_) {
+  if (users_seen_ && *users_seen_ != *users && names_pushed_) {
     if (!netlink_.refresh())
       watcher_.arm_retry();
     else
-      users_seen_ = users->size();
+      users_seen_ = *users;
   } else if (!users_seen_) {
-    users_seen_ = users->size();
+    users_seen_ = *users;
   }
 
   const auto opened = open_rules(*file, *packages);
@@ -352,10 +352,10 @@ void Syncer::sync_now(std::string_view why) {
    * particular an empty config must clear a policy left by its predecessor. */
   if (!policy_pushed_ || !std::ranges::equal(pairs, pushed_, same_pair)) {
     if (!netlink_.push(pairs)) {
-      /* The kernel keeps its policy, and this pass
-       * asks for a retry: a module loaded a second
-       * later would otherwise wait for the next
-       * event. */
+      /* END may have committed while its ACK was lost. Force the next pass
+       * to republish even if desired state returns to the old cache value. */
+      policy_pushed_ = false;
+      /* Retry without waiting for another filesystem event. */
       watcher_.arm_retry();
       return;
     }
@@ -387,16 +387,23 @@ void Syncer::sync_now(std::string_view why) {
        * names have to be republished under it even when the set itself is
        * unchanged. */
       if (!netlink_.push_token(*token)) {
+        /* A lost END ACK leaves the token's applied state unknown. */
+        names_pushed_ = false;
+        pushed_token_.reset();
         watcher_.arm_retry();
         return;
       }
       if (!netlink_.push_names(names)) {
+        /* Names may have committed even though the reply did not arrive. */
+        names_pushed_ = false;
+        pushed_token_.reset();
         watcher_.arm_retry();
         return;
       }
       pushed_names_.assign(names.begin(), names.end());
       names_pushed_ = true;
       pushed_token_ = token;
+      users_seen_ = *users;
       Log::info("synced {} hidden name(s) ({})", names.size(), why);
     }
   }
@@ -424,9 +431,14 @@ void Syncer::sync_now(std::string_view why) {
 }
 
 bool Syncer::publish_code_dirs() {
-  const auto entries =
+  const auto collection =
       collect_apks(packages_ ? &*packages_ : nullptr, callers_, code_dirs_);
-  const auto result = apk_publisher_.publish(entries, netlink_);
+  if (!collection.complete) {
+    Log::warn("APK scan incomplete; keeping the last published set");
+    watcher_.arm_retry();
+    return false;
+  }
+  const auto result = apk_publisher_.publish(collection.entries, netlink_);
   if (!result.complete)
     watcher_.arm_retry();
   switch (result.display) {

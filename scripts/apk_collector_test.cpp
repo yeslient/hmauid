@@ -42,8 +42,10 @@ int main()
 	const auto db = PackageDb::load(root / "packages.xml");
 	assert(db && db->by_name().size() == kApkCollectionLimit + 1);
 	std::map<std::string, fs::path, std::less<>> paths;
-	const auto entries =
+	const auto collection =
 		collect_apks(&*db, { { "zz.caller", 10001 } }, paths);
+	const auto &entries = collection.entries;
+	assert(!collection.complete);
 	assert(entries.size() == kApkCollectionLimit);
 	assert(entries.front().path == caller.string() &&
 	       entries.front().uid == 10001);

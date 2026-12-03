@@ -227,9 +227,11 @@ in practice closes before any policy exists to observe.
 `src/inode_hook.c: shadow_arm()` parks records instead of freeing them (an
 inode may still point at the fops table a record made), so `g_shadow[]` is
 bounded by TOSYA_APK_MAX *records ever installed*, not live ones, and the
-memory is given back at unload. Records whose inode was reclaimed leave at
-the next stream end (`tosya_apk_stream_finish()`); records never armed and
-never reclaimed stay parked until then. On a device that installs and
+memory is given back at unload. Explicitly deleted records whose inode was
+reclaimed leave at the next stream end (`tosya_apk_stream_finish()`); active
+registrations survive inode-cache reclaim so a later inode instance can be
+armed without another userspace delta. Deleted records never armed and
+never reclaimed stay parked until unload. On a device that installs and
 reinstalls apps heavily for months the array fills and `shadow_arm` refuses
 with `-ENOSPC` and a `pr_warn_once` -- the recovery is a reboot, which a
 module update asks for anyway. Cost accepted, not an oversight.

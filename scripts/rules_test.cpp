@@ -242,11 +242,42 @@ void test_xposed_preset()
 	std::filesystem::remove(dir);
 }
 
+void test_hma_reserved_caller_expansion()
+{
+	const auto packages_path = write_config(
+		"rules_hma_reserved_packages.xml",
+		"<packages><package name=\"com.android.shell\" userId=\"20001\"/>"
+		"<package name=\"com.example.target\" userId=\"20002\"/></packages>");
+	const auto config_path = write_config(
+		"rules_hma_reserved.json",
+		R"({"scope":{"com.android.shell":{"extraAppList":["com.example.target"]}}})");
+	const auto packages = tosya::PackageDb::load(packages_path);
+	const auto rules = HmaRules::load(config_path);
+	check(packages.has_value() && rules != nullptr, true,
+	      "hma: reserved caller fixture loads");
+	if (packages && rules) {
+		const auto pairs = rules->expand(*packages, {});
+		check(std::ranges::any_of(pairs,
+					  [](const tosya::Pair &pair) {
+						  return pair.caller == 20001;
+					  }),
+		      false,
+		      "hma: known caller is excluded from expanded policy");
+		check(rules->hides("com.android.shell", "com.example.target",
+				   false, {}),
+		      false,
+		      "hma: known caller is visible through point query");
+	}
+	std::filesystem::remove(packages_path);
+	std::filesystem::remove(config_path);
+}
+
 int main()
 {
 	test_user_ids();
 	test_preset_cache();
 	test_xposed_preset();
+	test_hma_reserved_caller_expansion();
 	const auto hma_path = write_config("rules_hma.json", kHmaConfig);
 	const auto oss_path = write_config("rules_oss.json", kHmaOssConfig);
 

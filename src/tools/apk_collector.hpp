@@ -10,9 +10,14 @@ namespace tosya {
  */
 inline constexpr std::size_t kApkCollectionLimit = 10000;
 
+struct ApkCollection {
+  std::vector<ApkEntry> entries;
+  bool complete = true;
+};
+
 /* Caller paths precede other apps. Existing early install hints survive until
  * Syncer accepts a new package snapshot and clears its path cache. */
-[[nodiscard]] std::vector<ApkEntry> collect_apks(
+[[nodiscard]] ApkCollection collect_apks(
     const PackageDb *packages,
     const std::map<std::string, std::uint32_t, std::less<>> &callers,
     std::map<std::string, std::filesystem::path, std::less<>> &code_dirs);

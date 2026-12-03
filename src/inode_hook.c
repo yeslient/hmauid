@@ -38,12 +38,10 @@
 #include <linux/rcupdate.h>
 
 /*
- * One record, and one table inside it, for one file: a record is never given to
- * another file, because the inode it was made for may still point at that table
- * (nothing is holding the inode, on purpose) and every open through it has to
- * keep finding the operations it was made for. An inode's reclaim marks its record
- * for retirement at stream END, after index replacement and an RCU grace period.
- * Parked records whose inodes have not been reclaimed remain allocated.
+ * One record, and one table inside it, for one registered file identity. The
+ * record outlives any one inode-cache instance: reclaim leaves the identity in
+ * the index so a new inode for the same APK can reuse its table. An explicit
+ * DEL parks the identity, and it is retired only after its inode is reclaimed.
  *
  * Asked from the open path, declared here so the block carries its own dependencies (the host test
  * lifts it out of this file unchanged).
@@ -69,10 +67,8 @@ struct tosya_shadow {
 	 * reclaimed and a stream END retires it through RCU, or until unload.
 	 */
 	bool parked;
-	/*
-	 * The inode that carried this record has been reclaimed, so nothing points at it any more and
-	 * the next push takes it out of the array. Until then it is parked like any other.
-	 */
+	/* The last inode instance for this identity has gone away. Keep the
+	 * registration live; a later inode with the same identity can be armed. */
 	bool reclaimed;
 	struct rcu_head rcu;
 };
@@ -323,11 +319,8 @@ static struct tosya_shadow *index_get(u32 dev, u64 ino)
 	ix = rcu_dereference(g_index);
 	if (ix != NULL)
 		found = index_lookup(ix, dev, ino);
-	/*
-	 * A parked record is one whose file is gone: the table stays, because an inode may still be
-	 * reading through it, but the name is not taken. The test is made here, inside the read
-	 * side, because a record this call returns can be freed the moment it returns.
-	 */
+	/* A parked record is an explicitly removed identity. Reclaimed active
+	 * identities remain indexed for the next inode instance. */
 	if (found != NULL && READ_ONCE(found->parked))
 		found = NULL;
 	rcu_read_unlock();
@@ -441,9 +434,8 @@ static struct tosya_shadow *shadow_find_locked(u32 dev, u64 ino)
  * file up: a path walk there is visible to anything watching the paths, and that visibility is what
  * this design exists to remove.
  *
- * Two callers can arrive here at once -- the cache sweep and the inode-creation hook -- and both
- * would write the same table, so no lock is taken. What matters is that no reader sees a table that
- * is not finished: inode->i_fop is published only after the table is complete.
+ * The cache sweep and inode-creation hook both hold g_shadow_lock while
+ * building the table. inode->i_fop is published only after the table is complete.
  */
 static void shadow_build(struct tosya_shadow *s,
 			 const struct file_operations *cur)
@@ -526,9 +518,9 @@ __maybe_unused static void shadow_drop_id(u32 dev, u64 ino)
 }
 
 /*
- * The inode that carried a record is being reclaimed. Nothing can reach the record through it any
- * more, so it is marked for the next push to take out -- not freed here, because a reader may still
- * be inside the table that points at it.
+ * The inode instance carrying a record is being reclaimed. Keep the registered
+ * identity in the index; if DEL has already parked it, the next stream END can
+ * now retire it after the index replacement and RCU grace period.
  */
 void tosya_apk_shadow_reclaim(struct inode *inode)
 {
@@ -539,7 +531,6 @@ void tosya_apk_shadow_reclaim(struct inode *inode)
 		return;
 	s = container_of(op, struct tosya_shadow, fops);
 	mutex_lock(&g_shadow_lock);
-	WRITE_ONCE(s->parked, true);
 	WRITE_ONCE(s->reclaimed, true);
 	mutex_unlock(&g_shadow_lock);
 }
@@ -557,38 +548,34 @@ static bool shadow_apply(struct inode *inode, bool locked)
 	const struct file_operations *cur;
 	struct tosya_shadow *s;
 	u32 dev;
+	bool applied = false;
 
 	if (inode == NULL || g_shadow_n == 0)
 		return false;
 	if (!S_ISREG(inode->i_mode))
 		return false;
 	dev = tosya_encode_dev(inode->i_sb->s_dev);
-	s = index_get(dev, inode->i_ino);
-	if (s == NULL && READ_ONCE(g_staging) != NULL) {
-		/*
-		 * A record this push has armed is not published yet: the table a reader sees only gets
-		 * it when the push ends. The lock is taken for that case alone, so the path every new
-		 * inode walks stays the lockless one.
-		 */
-		if (locked) {
-			s = shadow_find_locked(dev, inode->i_ino);
-		} else {
-			mutex_lock(&g_shadow_lock);
-			s = shadow_find_locked(dev, inode->i_ino);
-			mutex_unlock(&g_shadow_lock);
-		}
-	}
+	/* Keep the record alive from lookup through attachment: DEL followed by
+	 * stream END may otherwise retire it after the index read side ends. */
+	if (!locked)
+		mutex_lock(&g_shadow_lock);
+	s = shadow_find_locked(dev, inode->i_ino);
 	if (s == NULL)
-		return false;
+		goto out;
 	cur = READ_ONCE(inode->i_fop);
 	if (cur == NULL || cur == &s->fops)
-		return false;
+		goto out;
 	if (s->orig_fops == NULL)
 		shadow_build(s, cur);
 	else if (cur != READ_ONCE(s->orig_fops))
-		return false; /* another table: never replaced */
+		goto out; /* another table: never replaced */
 	WRITE_ONCE(inode->i_fop, &s->fops);
-	return true;
+	WRITE_ONCE(s->reclaimed, false);
+	applied = true;
+out:
+	if (!locked)
+		mutex_unlock(&g_shadow_lock);
+	return applied;
 }
 
 bool tosya_apk_shadow_apply(struct inode *inode)
@@ -760,9 +747,9 @@ int tosya_apk_stream(u32 op, u32 uid, u32 dev, u64 ino, const char *path,
 }
 
 /*
- * End of a delta stream: sweep cached inodes, publish an index of non-parked
- * records and retire reclaimed records through RCU. Omission is not deletion;
- * DEL parks a record, and inode reclaim makes it eligible for retirement.
+ * End of a delta stream: sweep cached inodes, publish an index of live
+ * identities and retire explicitly removed records only after their inode was
+ * reclaimed. Omission is not deletion; DEL parks a record.
  */
 u32 tosya_apk_stream_finish(void)
 {
@@ -776,13 +763,11 @@ u32 tosya_apk_stream_finish(void)
 	 * this stream. The replaced index is retired through RCU.
 	 */
 	index_rebuild_locked();
-	/*
-	 * The records whose inode is gone leave here: the table that pointed at them was just
-	 * replaced, so what is left is the grace period, and it is the same one the old table waits
-	 * for.
-	 */
+	/* Explicitly removed records whose inode is gone leave here: the table that
+	 * pointed at them was just replaced, so the old table's RCU grace period
+	 * protects any reader that still holds the record. */
 	for (i = 0; i < g_shadow_n;) {
-		if (!g_shadow[i]->reclaimed) {
+		if (!g_shadow[i]->reclaimed || !g_shadow[i]->parked) {
 			i++;
 			continue;
 		}
