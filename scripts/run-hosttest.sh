@@ -18,6 +18,21 @@ bash scripts/check-invariants.sh
 python3 scripts/check_lifecycle_anchors.py
 python3 scripts/test-debug-build.py
 
+# No ko in the fixture: exercise the boot log without running either loader.
+(
+  dir=$(mktemp -d)
+  trap 'rm -rf -- "$dir"' EXIT
+  . module/load.sh
+  printf '%s\n' 'versionCode=7061' 'version=0.7.0+ci.61' > "$dir/module.prop"
+  if tosya_load "$dir" > "$dir/log"; then exit 1; fi
+  grep -Eq '^\[boot\] stage=run-hosttest.sh version=0\.7\.0\+ci\.61 uptime_s=[0-9]+$' "$dir/log"
+  grep -Fq '[load] no selected kernel module' "$dir/log"
+  rm "$dir/module.prop"
+  if tosya_load "$dir" > "$dir/log"; then exit 1; fi
+  grep -Fq 'version=unknown ' "$dir/log"
+  echo 'boot log: passed'
+)
+
 # Every test below drops its binary here, and a fresh checkout has no build/
 # until cmake makes one.
 mkdir -p build

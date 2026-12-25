@@ -34,7 +34,9 @@ post-fs-data did not, starts sync-tool).
   a time limit because the ring is ~830 s and the boot lines are gone within
   hours):
   1. `state/.loaded` exists (this boot loaded once);
-  2. `state/sync.log` first line reads `Loaded kernel module: .../tosya.ko`;
+  2. the current boot's `state/sync.log` contains `Loaded kernel module: .../tosya.ko`
+     (possibly in `sync.log.1` after rotation). The preceding `[boot]` line records
+     the script, installed version and seconds since boot, not load success;
   3. `dmesg | grep 'tosya: injected'` **within ~5 minutes of boot**.
 - **Bootloop recovery**: KernelSU safe mode (volume-key) and the `disable`
   file in the module directory both make the manager skip `service.sh`

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <functional>
 #include <ranges>
 #include <utility>
 
@@ -533,6 +534,14 @@ Pairs HmaOssRules::expand(const PackageDb &packages,
   const bool detail_log =
       detail != config_.end() && detail->is_boolean() && detail->get<bool>();
 
+  /* The daemon reopens the config each pass. Keep only fingerprints of the
+   * last ordered log lines, not another copy of the package lists. A hash
+   * match can suppress a diagnostic only, never a rule or a warning. */
+  static thread_local std::vector<std::size_t> previous;
+  const auto old_count = previous.size();
+  previous.resize(detail_log && scope_ ? scope_->size() : 0);
+  std::size_t omitted = 0;
+
   if (scope_ != nullptr)
     for (const auto &[caller, entry] : scope_->items()) {
       const std::size_t before = pairs.size();
@@ -542,19 +551,29 @@ Pairs HmaOssRules::expand(const PackageDb &packages,
             /* The pairs and the single-pair answer come from one gate. */
             return hides(caller, target, target_is_system, presets);
           });
+      if (detail_log) {
+        const auto line =
+            std::format("{}: {} pair(s) ({})", caller, pairs.size() - before,
+                        describe(entry, presets));
+        const auto fingerprint = std::hash<std::string>{}(line);
+        if (callers < old_count && previous[callers] == fingerprint)
+          ++omitted;
+        else
+          Log::info("  {}", line);
+        previous[callers] = fingerprint;
+      }
       ++callers;
-      if (detail_log)
-        Log::info("  {}: {} pair(s) ({})", caller, pairs.size() - before,
-                  describe(entry, presets));
     }
   /* detailLog defaults to false, and with the per-caller lines off a parse
    * that did not happen shows up nowhere: the summary carries a standing
    * note, so an empty-looking log can be explained. */
   dedupe(pairs);
-  log_summary(callers, pairs,
-              detail_log ? std::string_view{}
-                         : "per-caller detail is off (detailLog=false in "
-                           "the HMA config)");
+  std::string note;
+  if (!detail_log)
+    note = "per-caller detail is off (detailLog=false in the HMA config)";
+  else if (omitted)
+    note = std::format("{} unchanged detail(s) omitted", omitted);
+  log_summary(callers, pairs, note);
   report_presets(packages, presets, pairs);
   return pairs;
 }

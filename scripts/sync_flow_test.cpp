@@ -189,6 +189,8 @@ void package_xml(bool extra = false)
 	write(root / "packages.xml", xml + "</packages>");
 }
 
+std::string sync_log(Syncer &sync);
+
 void incomplete_apk_scan_preserves_published_set()
 {
 	reset();
@@ -204,11 +206,31 @@ void incomplete_apk_scan_preserves_published_set()
 	       batches.front().size() == 3);
 
 	reset();
-	const auto missing = root / "com.example.target/base.apk";
-	const auto held = root / "held.apk";
+	// PackageDb normalizes base.apk to its parent. A missing directory
+	// and an existing directory without any APK are different failures.
+	const auto missing = root / "com.example.target";
+	const auto held = root / "held-dir";
 	fs::rename(missing, held);
-	sync.sync_now();
+	const auto missing_log = sync_log(sync);
+	assert(missing_log.contains("missing=1"));
+	assert(!missing_log.contains(missing.string()));
 	assert(!sync.sync_ok_ && retries == 1 && batches.empty());
+
+	reset();
+	fs::create_directory(missing);
+	const auto empty_log = sync_log(sync);
+	assert(empty_log.contains("no_apk=1"));
+	assert(!empty_log.contains("missing=1"));
+	assert(!sync.sync_ok_ && retries == 1 && batches.empty());
+
+	reset();
+	write(missing / "a.apk");
+	write(missing / "b.apk");
+	const auto split_log = sync_log(sync);
+	assert(split_log.contains("ambiguous=1"));
+	assert(!split_log.contains(missing.string()));
+	assert(!sync.sync_ok_ && retries == 1 && batches.empty());
+	fs::remove_all(missing);
 
 	reset();
 	fs::rename(held, missing);
@@ -504,6 +526,7 @@ void detail_logging()
 		     { R"("detailLog":false,)", false },
 		     { R"("detailLog":true,)", true },
 		     { R"("detailLog":false,)", false },
+		     { R"("detailLog":true,)", true },
 		     { R"("detailLog":"true",)", false },
 		     { R"("detailLog":null,)", false },
 		     { R"("detailLog":1,)", false } }) {
@@ -521,6 +544,23 @@ void detail_logging()
 		 * sync, not once, so an empty-looking log stays explainable. */
 		assert(log.contains("per-caller detail is off") == !enabled);
 		assert(log.contains("registered 3 app apk(s),"));
+		if (enabled) {
+			const auto again = sync_log(sync);
+			assert(!again.contains("  com.example.caller:"));
+			assert(again.contains("1 unchanged detail(s) omitted"));
+			assert(again.contains("1 caller(s), 1 pair(s)"));
+			assert(again.contains("registered 3 app apk(s),"));
+			// A different description with the same pair count must print.
+			write(root / "config.json",
+			      R"({"detailLog":true,"configVersion":4,"scope":{
+"com.example.caller":{"excludeSystemApps":true,"extraAppList":["com.example.target"]}}})");
+			const auto changed = sync_log(sync);
+			assert(changed.contains(
+				"  com.example.caller: 1 pair(s) ("));
+			assert(changed.contains("excludeSystemApps"));
+			assert(!changed.contains(
+				"unchanged detail(s) omitted"));
+		}
 		assert(sync.sync_ok_ && retries == 0 &&
 		       sync.pushed_ == expected);
 		if (first) {

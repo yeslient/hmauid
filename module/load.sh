@@ -14,6 +14,20 @@ tosya_load() {
   local marker="$moddir/state/.loaded"
   local loader rc
 
+  # Early boot can precede wall-clock correction. Each stage records its own
+  # context because service.sh may rotate away the post-fs-data log.
+  local version=unknown key value up idle
+  if [ -r "$moddir/module.prop" ]; then
+    while IFS='=' read -r key value; do
+      if [ "$key" = version ]; then
+        version=${value:-unknown}
+        break
+      fi
+    done < "$moddir/module.prop"
+  fi
+  read -r up idle < /proc/uptime || up=unknown
+  printf '[boot] stage=%s version=%s uptime_s=%s\n' "${0##*/}" "$version" "${up%%.*}"
+
   [ -f "$ko" ] || { echo "[load] no selected kernel module"; return 1; }
   if [ -f "$marker" ]; then
     echo "[load] already loaded this boot; replacing the module requires a reboot"

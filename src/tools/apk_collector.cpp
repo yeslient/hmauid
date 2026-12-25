@@ -1,11 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "apk_collector.hpp"
 
+#include <cerrno>
+#include <map>
 #include <set>
 #include <sys/stat.h>
+#include <system_error>
 
 namespace tosya {
 namespace {
+/* Report counts, not package names, paths or locale-dependent error text. */
+std::string_view failure_kind(std::error_code ec) {
+  if (ec == std::errc::no_such_file_or_directory)
+    return "missing";
+  if (ec == std::errc::permission_denied ||
+      ec == std::errc::operation_not_permitted)
+    return "denied";
+  if (ec == std::errc::io_error)
+    return "io";
+  if (ec == std::errc::not_a_directory)
+    return "not_directory";
+  return ec ? "other_error" : "not_regular";
+}
+
 /* The layouts that name their apk something no stat guess can predict: an
  * apex module (Foo@1.2.3/Foo.apk), an overlay (Name/NameOverlay.apk), a
  * preinstalled app shipped under its own file name (MIUIScreenRecorder.apk).
@@ -15,26 +32,26 @@ namespace {
  * wrong inode in the table, so that one stays unregistered as before. */
 struct ApkPath {
   std::filesystem::path path;
-  bool complete = true;
+  std::string_view failure;
 };
 
 [[nodiscard]] ApkPath apk_in(const std::filesystem::path &dir) {
   std::error_code ec;
   std::filesystem::directory_iterator it{dir, ec};
   if (ec)
-    return {{}, false};
+    return {{}, failure_kind(ec)};
   const std::filesystem::directory_iterator end;
   std::filesystem::path first;
   std::filesystem::path base;
   std::size_t count = 0;
-  bool complete = true;
+  std::error_code first_error;
   while (it != end) {
     const auto &entry = *it;
     if (entry.path().extension() == ".apk") {
       std::error_code entry_ec;
       if (!entry.is_regular_file(entry_ec)) {
-        if (entry_ec)
-          complete = false;
+        if (entry_ec && !first_error)
+          first_error = entry_ec;
       } else {
         ++count;
         if (count == 1)
@@ -45,17 +62,17 @@ struct ApkPath {
     }
     it.increment(ec);
     if (ec)
-      return {{}, false};
+      return {{}, failure_kind(ec)};
   }
-  if (!complete)
-    return {{}, false};
+  if (first_error)
+    return {{}, failure_kind(first_error)};
   if (!base.empty())
-    return {base, true};
+    return {base, {}};
   if (count == 1)
-    return {first, true};
+    return {first, {}};
   /* Multiple split files without base.apk, or no APK at all, are not a
    * trustworthy empty result: retain the last published registration. */
-  return {{}, false};
+  return {{}, count == 0 ? "no_apk" : "ambiguous"};
 }
 
 } // namespace
@@ -89,7 +106,11 @@ ApkCollection collect_apks(
     }
   }
 
-  std::size_t stat_missed = 0;
+  std::map<std::string_view, std::size_t> failures;
+  const auto missed = [&](std::string_view kind) {
+    ++failures[kind];
+    result.complete = false;
+  };
   for (const auto &[name, uid] : wanted) {
     auto dir = code_dirs.find(name);
     if (dir == code_dirs.end() && packages) {
@@ -101,7 +122,7 @@ ApkCollection collect_apks(
       }
     }
     if (dir == code_dirs.end()) {
-      result.complete = false;
+      missed("no_path");
       continue;
     }
     /*
@@ -119,8 +140,7 @@ ApkCollection collect_apks(
     auto apk = dir->second;
     if (!std::filesystem::is_regular_file(apk, ec)) {
       if (ec) {
-        ++stat_missed;
-        result.complete = false;
+        missed(failure_kind(ec));
         continue;
       }
       const auto base = apk / "base.apk";
@@ -132,8 +152,7 @@ ApkCollection collect_apks(
         apk = base;
       } else {
         if (ec && ec != std::errc::no_such_file_or_directory) {
-          ++stat_missed;
-          result.complete = false;
+          missed(failure_kind(ec));
           continue;
         }
         ec.clear();
@@ -141,14 +160,12 @@ ApkCollection collect_apks(
           apk = named;
         } else {
           if (ec && ec != std::errc::no_such_file_or_directory) {
-            ++stat_missed;
-            result.complete = false;
+            missed(failure_kind(ec));
             continue;
           }
           const auto found = apk_in(apk);
-          if (!found.complete) {
-            ++stat_missed;
-            result.complete = false;
+          if (!found.failure.empty()) {
+            missed(found.failure);
             continue;
           }
           apk = found.path;
@@ -162,8 +179,7 @@ ApkCollection collect_apks(
      * here is a guaranteed "could not arm" per sweep: skip it with the
      * rest. */
     if (!std::filesystem::is_regular_file(apk, ec)) {
-      ++stat_missed;
-      result.complete = false;
+      missed(failure_kind(ec));
       continue;
     }
     if (!seen.insert(apk.string()).second)
@@ -172,8 +188,7 @@ ApkCollection collect_apks(
     if (::stat(apk.c_str(), &info) != 0) {
       /* A failed stat makes this scan incomplete; keep the published set
        * until a retry can resolve every requested identity. */
-      ++stat_missed;
-      result.complete = false;
+      missed(failure_kind({errno, std::generic_category()}));
       continue;
     }
     if (entries.size() >= kApkCollectionLimit) {
@@ -188,10 +203,12 @@ ApkCollection collect_apks(
                                .dev = static_cast<std::uint32_t>(info.st_dev),
                                .ino = static_cast<std::uint64_t>(info.st_ino)});
   }
-  if (stat_missed != 0)
-    Log::warn("{} apk file(s) could not be stat'ed; this scan is incomplete; "
-              "keeping the last published set until a later sync",
-              stat_missed);
+  if (!failures.empty()) {
+    std::string summary;
+    for (const auto &[kind, count] : failures)
+      summary += std::format(" {}={}", kind, count);
+    Log::warn("APK scan issues:{}", summary);
+  }
 
   return result;
 }
