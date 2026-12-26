@@ -23,13 +23,19 @@ python3 scripts/test-debug-build.py
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
   . module/load.sh
-  printf '%s\n' 'versionCode=7061' 'version=0.7.0+ci.61' > "$dir/module.prop"
-  if tosya_load "$dir" > "$dir/log"; then exit 1; fi
-  grep -Eq '^\[boot\] stage=run-hosttest.sh version=0\.7\.0\+ci\.61 uptime_s=[0-9]+$' "$dir/log"
-  grep -Fq '[load] no selected kernel module' "$dir/log"
-  rm "$dir/module.prop"
-  if tosya_load "$dir" > "$dir/log"; then exit 1; fi
-  grep -Fq 'version=unknown ' "$dir/log"
+  check_version() {
+    if tosya_load "$dir" > "$dir/log"; then exit 1; fi
+    grep -Eq '^\[boot\] stage=run-hosttest.sh version=[^[:space:]]+ uptime_s=[0-9]+$' "$dir/log"
+    grep -Fq " version=$1 uptime_s=" "$dir/log"
+    grep -Fq '[load] no selected kernel module' "$dir/log"
+  }
+  check_version unknown
+  for ending in '\n' '' '\r\n'; do
+    printf 'versionCode=7061\nversion=0.7.0+ci.61%b' "$ending" > "$dir/module.prop"
+    check_version '0.7.0+ci.61'
+  done
+  printf 'version=\r\n' > "$dir/module.prop"
+  check_version unknown
   echo 'boot log: passed'
 )
 

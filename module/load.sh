@@ -18,11 +18,11 @@ tosya_load() {
   # context because service.sh may rotate away the post-fs-data log.
   local version=unknown key value up idle
   if [ -r "$moddir/module.prop" ]; then
-    while IFS='=' read -r key value; do
-      if [ "$key" = version ]; then
-        version=${value:-unknown}
-        break
-      fi
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+      [ "$key" = version ] || continue
+      value=${value%"$(printf '\r')"}
+      version=${value:-unknown}
+      break
     done < "$moddir/module.prop"
   fi
   read -r up idle < /proc/uptime || up=unknown
