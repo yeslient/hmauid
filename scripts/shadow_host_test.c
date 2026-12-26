@@ -8,7 +8,7 @@
  * under ASan on purpose -- three of those were use-after-free or type confusion,
  * which a plain run does not show.
  */
-#define _GNU_SOURCE
+#define _GNU_SOURCE 1
 #include <assert.h>
 #include <pthread.h>
 #include <errno.h>
@@ -120,20 +120,8 @@ static void *tosya_kzalloc(size_t bytes)
 	return calloc(1, bytes);
 }
 
-/* The block allocates through the shim's kzalloc/kfree (linux/slab.h, pulled in by the block's
- * own include of linux/mm.h); these two are only for what this file builds by hand. */
-
-/* igrab() refuses an inode that is being freed -- that is what makes reading its
- * fields safe -- and iput() gives the reference back; the last one evicts the
- * inode the way the kernel does. */
-static struct inode *igrab(struct inode *inode)
-{
-	if (inode == NULL || (inode->i_state & (I_FREEING | I_WILL_FREE)))
-		return NULL;
-	inode->i_count++;
-	return inode;
-}
-
+/* Unlike the block's slab shim, the fixture uses calloc/free for its own inodes.
+ * The last reference releases the inode. */
 static void iput(struct inode *inode)
 {
 	if (inode == NULL)
@@ -198,13 +186,6 @@ static int fake_kern_path(const char *name, unsigned int flags, struct path *p)
 	return 0;
 }
 
-/* What a dentry reference keeps: d_delete() takes the inode out of the dentry and
- * lets it go, and that is the case the block has to survive. */
-static void path_put(struct path *p)
-{
-	iput(p->dentry->inode);
-}
-
 static struct super_block *host_user_get_super(dev_t dev, bool rw);
 
 static unsigned long tosya_sym(const char *name)
@@ -214,14 +195,6 @@ static unsigned long tosya_sym(const char *name)
 	if (strcmp(name, "user_get_super") == 0)
 		return (unsigned long)&host_user_get_super;
 	return (unsigned long)fake_kern_path;
-}
-
-static void tosya_status_set_apks(unsigned int inodes, unsigned int offered,
-				  unsigned int failed)
-{
-	(void)inodes;
-	(void)offered;
-	(void)failed;
 }
 
 /* count is the number of references the inode starts with: the lookup takes one of
