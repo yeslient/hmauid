@@ -133,7 +133,7 @@ jobs:
       # The release channel is the Telegram album; this keeps a copy where a build
       # that is not a release can still be picked up from.
       - name: Upload this ko
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ko-${{ matrix.kmi }}
           path: out/*.ko
@@ -206,11 +206,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # The whole suite, in its release configuration: the policy, inline
-      # relocation, tiers, shadow (ASan + TSan) and netlink flow tests, plus
-      # the invariant markers. Until this job existed the suite only ran where
-      # someone remembered to run it -- the dir-guard step went stale for
-      # months inside it without anyone noticing.
+      - name: Run independent maintenance and JSON regressions
+        run: python3 -B scripts/run-independent-tests.py
+      # The release suite covers policy, relocation, tiers, shadow (ASan + TSan),
+      # netlink flow and invariant markers. Keep it in CI to catch stale checks.
       - name: Run the host suite
         run: bash scripts/run-hosttest.sh
       - name: Production netlink handlers
@@ -267,7 +266,7 @@ jobs:
             bash scripts/check-undefined.sh --kmi android14-6.1 "$DEBUG_KO"
           /opt/ddk/clang/clang-r487747c/bin/llvm-strings "$DEBUG_KO" > out/debug-strings.txt
           grep -qF 'compiled in, they never turn off' out/debug-strings.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tosya-diagnostic-6.1
           path: out/debug/tosya-diagnostic-android14-6.1.ko
@@ -409,7 +408,7 @@ jobs:
           fetch-depth: 0
           submodules: recursive
       - name: Collect the eight ko files from this run
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: ko-*
           path: build/ko
@@ -468,7 +467,7 @@ jobs:
           cd build/dist
           sha256sum *.zip > SHA256SUMS
       - name: Upload the module
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tosya-module-zip
           path: build/dist/*
