@@ -30,15 +30,15 @@ class RegressionResult(unittest.TextTestResult):
 
 def load_suite():
     sys.dont_write_bytecode = True
-    root = Path(__file__).resolve().parent
+    scripts_dir = Path(__file__).resolve().parent
     required = [f'{name}.py' for name in SUITES] + list(TOOLS)
-    missing = [name for name in required if not (root / name).is_file()]
+    missing = [name for name in required if not (scripts_dir / name).is_file()]
     if missing:
         sys.exit('Missing regression files: ' + ', '.join(missing))
 
     # -P omits the script directory; sibling modules must still come from here.
-    if sys.path[:1] != [str(root)]:
-        sys.path.insert(0, str(root))
+    if sys.path[:1] != [str(scripts_dir)]:
+        sys.path.insert(0, str(scripts_dir))
     suite = unittest.TestSuite()
     loader = unittest.TestLoader()
     for name, minimum in SUITES.items():
