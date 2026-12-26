@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Format check for the files clang-format and clang-tidy never look at.
-#
-#   C and C++   clang-format --dry-run -Werror, over every tracked source file
-#   shell       bash -n, and no leading tabs (recipes aside, these files are indented with spaces)
-#   the rest    no tabs, no trailing whitespace, LF endings, a newline at the end
+# Check tracked C/C++ formatting, text whitespace, Markdown headings and shell syntax.
+# Tabs are allowed in sources and Makefiles, not in shell scripts and documentation.
 #
 # Everything the check looks at is tracked by git, so build output and .scratch stay out of it.
 set -eu
@@ -20,64 +17,80 @@ note() {
   fail=1
 }
 
-# ---- enumeration ----------------------------------------------------------
-# The three sections below enumerate tracked files with git ls-files. A failed
-# git (a runner that distrusts the checkout) or a wrong working directory used
-# to degrade silently into an empty set, and the check reported OK on checking
-# nothing -- every list is checked for both, and either aborts the run.
-tracked() {
-  local list
-  list=$(git ls-files "$@") || {
-    echo "  git ls-files failed; refusing to check an unknown set" >&2
-    exit 1
-  }
-  if [ -z "$list" ]; then
-    echo "  tracked-file enumeration came back empty; refusing" >&2
-    exit 1
-  fi
-  printf '%s\n' "$list"
-}
+# Enumerate once, preserving literal paths. A failed git or an empty group
+# must never turn into a successful run over zero files.
+list=$(mktemp)
+trap 'rm -f -- "$list"' EXIT
+if ! git ls-files -z > "$list"; then
+  echo "  git ls-files failed; refusing to check an unknown set" >&2
+  exit 1
+fi
+cxx=() text=() sh=()
+while IFS= read -r -d '' f; do
+  case "$f" in
+  *.png | *.jpg | *.gif | *.zip | *.ko | *.apk | *.jar | *.so) continue ;;
+  *.c | *.cc | *.cpp | *.h | *.hpp) cxx+=("$f") ;;
+  *.sh) sh+=("$f") ;;
+  esac
+  text+=("$f")
+done < "$list"
+if (( ${#cxx[@]} == 0 || ${#sh[@]} == 0 )); then
+  echo "  tracked-file enumeration came back empty for C/C++ or shell; refusing" >&2
+  exit 1
+fi
 
-# ---- C and C++ ------------------------------------------------------------
-# Command substitution, not process substitution: a failing enumeration has to
-# fail the script, and mapfile cannot see an exit status across <(...).
-cxx_list=$(tracked '*.c' '*.cc' '*.cpp' '*.h' '*.hpp')
-mapfile -t cxx <<< "$cxx_list"
 echo "clang-format: ${#cxx[@]} files"
-if ! diff=$($clang_format --dry-run -Werror "${cxx[@]}" 2>&1); then
+if ! diff=$("$clang_format" --dry-run -Werror -- "${cxx[@]}" 2>&1); then
   printf '%s\n' "$diff" | sed 's/^/  /'
   note 'clang-format found differences'
 fi
 
 # ---- whitespace and line endings -----------------------------------------
-text_list=$(tracked | grep -vE '\.(png|jpg|gif|zip|ko|apk|jar|so)$')
-mapfile -t text <<< "$text_list"
 echo "whitespace: ${#text[@]} files"
-for f in "${text[@]}"; do
-  [ -f "$f" ] || continue # gitlinks name directories, not project text files
-  # Kernel sources and Makefile recipes are indented with tabs by their own rules, so the tab
-  # check only covers the file types this repository writes itself.
-  case "$f" in
-  *.sh | *.yml | *.yaml | *.prop | *.md | *.txt | *.cmake | CMakeLists.txt | */CMakeLists.txt)
-    grep -qP '\t' "$f" && note "$f: contains a tab"
-    case "$f" in
-    *.md)
-      head -1 "$f" | grep -qE '^# ' || note "$f: first line is not a markdown heading"
-      grep -qE '^#+[^ #]' "$f" && note "$f: a heading has no space after its hashes"
-      ;;
-    esac
-    ;;
-  esac
-  grep -qE ' +$' "$f" && note "$f: trailing whitespace"
-  grep -qU $'\r' "$f" && note "$f: CRLF line ending"
-  [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ] && note "$f: no newline at end of file"
-done
+# Read each text file once, without newline translation. Aggregate violations
+# in one process rather than forking several utilities for each path.
+if ! python3 - "${text[@]}" <<'PY'
+from pathlib import Path
+import re
+import sys
 
-# ---- shell ---------------------------------------------------------------
-sh_list=$(tracked '*.sh')
-mapfile -t sh <<< "$sh_list"
+failed = False
+for name in sys.argv[1:]:
+    path = Path(name)
+    label = repr(name) if not name.isprintable() else name
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        if path.is_dir():  # Git submodule
+            continue
+        print(f"  {label}: {error.strerror}")
+        failed = True
+        continue
+    issues = []
+    if name.endswith((".sh", ".yml", ".yaml", ".prop", ".md", ".txt", ".cmake")) and b"\t" in data:
+        issues.append("contains a tab")
+    if name.endswith(".md"):
+        if not data.startswith(b"# "):
+            issues.append("first line is not a markdown heading")
+        if re.search(rb"^#+[^ #\n]", data, re.M):
+            issues.append("a heading has no space after its hashes")
+    if re.search(rb"[ \t]\r?$", data, re.M):
+        issues.append("trailing whitespace")
+    if b"\r" in data:
+        issues.append("CRLF line ending")
+    if data and not data.endswith(b"\n"):
+        issues.append("no newline at end of file")
+    for issue in issues:
+        print(f"  {label}: {issue}")
+        failed = True
+sys.exit(int(failed))
+PY
+then
+  fail=1
+fi
+
 echo "shell: ${#sh[@]} files"
-for f in "${sh[@]}"; do bash -n "$f" || note "$f: syntax"; done
+for f in "${sh[@]}"; do bash -n -- "$f" || note "$f: syntax"; done
 
 echo
 if [ "$fail" = 0 ]; then
