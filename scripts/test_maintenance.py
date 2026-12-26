@@ -43,10 +43,47 @@ class MaintenanceChecks(unittest.TestCase):
         self.command('git', 'add', '--', 'demo.sh', '*.txt', '*.md')
         (self.root / 'untracked.txt').write_bytes(b'not checked ')
         self.assertIn('format: OK', self.command(*check))
+        selected = (*check, '--files')
+        self.assertIn('untracked.txt: trailing whitespace',
+                      self.command(*selected, 'untracked.txt', status=1))
+        # Only literal arguments, even if an unselected file is invalid.
+        for name in ('-new [1].py', 'new\nfile.md'):
+            (self.root / name).write_bytes(b'# Title\n')
+        self.env['CLANG_FORMAT'] = 'missing-formatter-for-test'
+        # Explicit arguments already form a file list, even without a writable TMPDIR.
+        self.env['TMPDIR'] = str(self.root / 'missing-temp')
+        result = self.command(*selected, '-new [1].py', '中文 文件.txt', 'new\nfile.md')
+        self.assertIn('whitespace: 3 files', result)
+        self.assertIn('format: OK', result)
+        self.assertIn('BLOCKED', self.command(*selected, '-sample.c', status=2))
+        self.assertIn('NOT RUN', self.command(*selected, status=2))
+        for paths in [('',), ('demo.sh', '')]:
+            self.assertIn('NOT RUN', self.command(*selected, *paths, status=2))
+        self.env.pop('TMPDIR')
+        md = self.root / 'code.md'
+        for fence in (b'~~~cpp\n#include <vector>\n~~~',
+                      b'  ````cpp\n```\n~~~\n#code\n  ````` '):
+            with self.subTest(fence=fence):
+                sample = b'# Title\n' + fence.rstrip() + b'\n'
+                md.write_bytes(sample)
+                self.assertIn('format: OK', self.command(*selected, md.name))
+                md.write_bytes(sample + b'##Missing space\n')
+                self.assertIn('heading has no space', self.command(*selected, md.name, status=1))
+        md.write_bytes(b'# Title\n~~~\n#code \n~~~\n')
+        self.assertIn('trailing whitespace', self.command(*selected, md.name, status=1))
+        self.assertIn('NOT RUN', self.command(*check, '--file', 'demo.sh', status=2))
+        (self.root / 'link').symlink_to('scripts', target_is_directory=True)
+        (self.root / 'asset.zip').touch()
+        for name in ('missing.py', 'scripts', '../outside', 'link/check-format.sh', 'asset.zip'):
+            with self.subTest(name=name):
+                self.assertIn(name, self.command(*selected, name, status=1))
         (self.root / '中文 文件.txt').write_bytes(b'\tx \ny\r\nz')
         (self.root / 'two\nlines.md').write_bytes(b'bad\n##Heading\n')
         (self.root / 'demo.sh').write_bytes(b'if\n')
         self.env['CLANG_FORMAT'] = 'false'
+        self.assertIn('demo.sh: syntax', self.command(*selected, 'demo.sh', status=1))
+        self.assertIn('clang-format found differences',
+                      self.command(*selected, '-sample.c', status=1))
         result = self.command(*check, status=1)
         for issue in ('clang-format found differences', 'demo.sh: syntax', '中文 文件.txt',
                       'contains a tab', 'trailing whitespace', 'CRLF line ending',
@@ -83,6 +120,9 @@ class MaintenanceChecks(unittest.TestCase):
             ('c', 'open_item', 'void open_item (void);', True),
             ('cpp', 'Box::open_item', 'void OtherBox::open_item();', False),
             ('cpp', 'Box::open_item', 'void Box::open_item /* note */\n();', True),
+            ('cpp', 'Box::open_item', 'void Box :: open_item() {}', True),
+            ('cpp', 'Box::open_item', 'void Box /* x */ ::\nopen_item();', True),
+            ('cpp', 'Box::open_item', 'void OtherBox :: open_item();', False),
             ('cpp', 'open_item', 'auto s = "//"; void open_item();', True),
             ('cpp', 'open_item', 'auto s = R"tag(a "open_item()")tag";', False),
             ('py', 'open_item', '# def open_item(): pass', False),
@@ -90,6 +130,21 @@ class MaintenanceChecks(unittest.TestCase):
             ('py', 'open_item', 'def open_item(): pass', True),
             ('sh', 'open_item', '# open_item() { :; }', False),
             ('sh', 'open_item', 'echo "#"; open_item () { :; }', True),
+            ('sh', 'open_item', "cat <<'END'\nopen_item()\nEND\n", False),
+            ('sh', 'open_item', 'cat <<-"END"\n\tEND\nopen_item() { :; }', True),
+            ('sh', 'open_item', 'cat <<A <<B\ndata\nA\nopen_item()\nB\n', False),
+            ('sh', 'open_item', 'cat <<\\END\nEND extra\nopen_item()\nEND', False),
+            ('sh', 'open_item', 'cat <<EOF\n"\nEOF\nopen_item() { :; }', True),
+            ('sh', 'open_item', 'cat <<END/1\ndata\nEND/1\nopen_item() { :; }', True),
+            ('sh', 'open_item', "cat <<'END/1'\ndata\nEND/1\nopen_item() { :; }", True),
+            ('sh', 'open_item', 'cat <<END:+\nEND\nopen_item()\nEND:+', False),
+            ('sh', 'open_item', 'cat <<E"ND"/1;\nEND/1\nopen_item() { :; }', True),
+            ('sh', 'open_item', 'cat <<END\\ 1\nEND 1\nopen_item() { :; }', True),
+            ('sh', 'open_item', "let 'x=1<<bits'\nopen_item() { :; }", True),
+            # Bash parses unquoted << as redirection even after let.
+            ('sh', 'open_item', 'let x=1<<bits\nopen_item() { :; }\nbits\n', False),
+            ('sh', 'open_item', 'echo "<<END" # <<TAG\nopen_item() { :; }', True),
+            ('sh', 'open_item', 'n=$((1 << bits))\nopen_item() { :; }', True),
         ):
             with self.subTest(ext=ext, source=source):
                 name = f'example.{ext}'
@@ -100,6 +155,23 @@ class MaintenanceChecks(unittest.TestCase):
                 else:
                     message = f'renamed or gone: {symbol}() not in {name}'
                     self.assertIn(message, self.command(*check, status=1))
+
+    def test_runner_safe_path(self):
+        # Load the real suites, but never run a second copy of this test or the JSON suite.
+        runner = Path(__file__).resolve().with_name('run-independent-tests.py')
+        self.env.pop('PYTHONPATH', None)
+        flag = '-P' if sys.version_info >= (3, 11) else '-I'
+        names = ('test_maintenance', 'test_json_fields', 'check_json_fields')
+        probe = (
+            'import runpy, sys\n'
+            'from pathlib import Path\n'
+            "runpy.run_path(sys.argv[1])['load_suite']()\n"
+            'for name in sys.argv[2:]:\n'
+            '    print(Path(sys.modules[name].__file__).resolve().as_uri())\n'
+        )
+        output = self.command(sys.executable, '-B', flag, '-c', probe, str(runner), *names)
+        expected = [runner.with_name(name + '.py').as_uri() for name in names]
+        self.assertEqual(output.splitlines(), expected)
 
     def test_document_anchors(self):
         check = (sys.executable, 'scripts/check_lifecycle_anchors.py')

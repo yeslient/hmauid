@@ -7,6 +7,7 @@ not an error by design -- a rename is: the doc must not point at ghosts.
 from itertools import groupby
 from operator import itemgetter
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -15,12 +16,40 @@ from pathlib import Path
 # This checks lexical occurrences, not whether a function is defined or linked.
 QUOTED = r'"(?:\\.|[^"\\])*"' + '|' + r"'(?:\\.|[^'\\])*'"
 C_NONCODE = re.compile(r'//[^\n]*|/\*.*?\*/|R"([^\s()\\]{0,16})\(.*?\)\1"|' + QUOTED, re.S)
-SH_NONCODE = re.compile(r'(?:^|(?<=[\s;|&()]))#[^\n]*|' + QUOTED, re.S)
+# Match the entire delimiter before quote removal; a prefix can end the body too early.
+SH_WORD = r'''(?:'[^'\n]*'|"(?:\\[^\n]|[^"\\\n])*"|\\[^\n]|[^ \t\n;&|()<>"'\\])+'''
+SH_TOKEN = re.compile(
+    r'''(?:^|(?<=[\s;|&()]))#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|\\.|\(\(.*?\)\)|'''
+    rf'''(?<!<)<<(?P<tabs>-?)[ \t]*(?!#)(?P<word>{SH_WORD})(?=[ \t\n;&|()<>]|$)|\n''', re.S)
 PY_NONCODE = re.compile(r'#[^\n]*|""".*?"""|' + r"'''.*?'''|" + QUOTED, re.S)
 
 
+def shell_code(source):
+    # Here-documents start after the command line, in redirection order. Skip
+    # their bodies before tokenizing again: data may contain unmatched quotes.
+    parts, pending = [], []
+    pos = 0
+    while match := SH_TOKEN.search(source, pos):
+        parts.append(source[pos:match.start()])
+        pos = match.end()
+        if word := match['word']:
+            pending.append((match['tabs'], shlex.split(word)[0]))
+        elif match[0] == '\n' and pending:
+            for tabs, delimiter in pending:
+                prefix = r'^\t*' if tabs else '^'
+                end = re.compile(prefix + re.escape(delimiter) + '$', re.M).search(source, pos)
+                if not end:
+                    return ' '.join(parts)
+                pos = end.end() + 1
+            pending.clear()
+    parts.append(source[pos:])
+    return ' '.join(parts)
+
+
 def code_only(source, suffix):
-    pattern = {'.sh': SH_NONCODE, '.py': PY_NONCODE}.get(suffix, C_NONCODE)
+    if suffix == '.sh':
+        return shell_code(source)
+    pattern = PY_NONCODE if suffix == '.py' else C_NONCODE
     return pattern.sub(' ', source)
 
 
@@ -45,7 +74,8 @@ for file, entries in groupby(sorted(anchors), key=itemgetter(0)):
         continue
     code = code_only(source, path.suffix)
     for _, symbol in entries:
-        if not re.search(r'\b' + re.escape(symbol) + r'\s*\(', code):
+        name = r'\s*::\s*'.join(map(re.escape, symbol.split('::')))
+        if not re.search(r'\b' + name + r'\s*\(', code):
             print(f'  renamed or gone: {symbol}() not in {file}')
             fail = 1
 if fail == 0:
