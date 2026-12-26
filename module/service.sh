@@ -25,9 +25,8 @@ orphans=$(tosya_orphan_pids | grep -c .)
 # Rotate here and only here, between the kill and the start. The running
 # sync-tool holds the log fd, so an mv while it lives leaves it writing into
 # the renamed inode: the fresh sync.log would stay empty until reboot, and the
-# rotated copy would keep growing forever. Measured idle growth is ~120 KiB/h,
-# so 4 MiB is about eight days of uptime -- it never triggers within one boot,
-# which is why the check lives at boot only.
+# rotated copy would keep growing forever. The threshold is checked only at
+# service startup; it is not a runtime size limit. See docs/LIFECYCLE.md.
 if [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 4194304 ]; then
   mv -f "$LOG" "$LOG.1"
 fi

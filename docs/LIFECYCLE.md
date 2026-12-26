@@ -42,8 +42,11 @@ post-fs-data did not, starts sync-tool).
   file in the module directory both make the manager skip `service.sh`
   entirely, so nothing loads and nothing starts; verified once by creating the
   `disable` file and rebooting (see the acceptance log below).
-- **Log rotation acceptance** (the threshold sits ~8 idle days out, so it is
-  never triggered naturally -- it has to be forced once to count as verified):
+- **Log rotation acceptance**: `service.sh` rotates only at service startup
+  when the existing log is **larger than** 4 MiB. This is not a runtime cap.
+  At the historical idle rate of ~120 KiB/h, an empty log would reach 4 MiB
+  in about 34 hours (4096 / 120), not necessarily when rotation occurs.
+  Re-measure growth after logging changes rather than assuming that rate.
 
       su -c 'head -c 5000000 /dev/zero >> /data/adb/modules/<id>/state/sync.log'
       reboot
