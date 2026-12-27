@@ -38,13 +38,6 @@ struct Element {
   std::string name;
   std::vector<Attribute> attributes;
   std::vector<Element> children;
-
-  /* The value of one attribute, empty when it is absent. Attribute lists are
-   * short, so a scan is the right lookup. */
-  [[nodiscard]] std::string_view attribute(std::string_view key) const;
-  [[nodiscard]] bool has(std::string_view key) const {
-    return !attribute(key).empty();
-  }
 };
 
 class Document {
@@ -201,8 +194,7 @@ private:
         out.push_back(text_[pos_++]);
         continue;
       }
-      if (!entity(out))
-        return false;
+      entity(out);
     }
     if (at_end())
       return fail();
@@ -213,17 +205,17 @@ private:
   /* One entity. The five named ones and the numeric forms are resolved;
    * anything else is copied through as written, because a writer's stray
    * ampersand must not cost the device every rule it has. */
-  bool entity(std::string &out) {
+  void entity(std::string &out) {
     for (const auto &[text, replacement] : kNamed) {
       if (looking_at(text)) {
         out.push_back(replacement);
         pos_ += text.size();
-        return true;
+        return;
       }
     }
     if (!looking_at("&#")) {
       out.push_back(text_[pos_++]);
-      return true;
+      return;
     }
 
     const std::size_t start = pos_;
@@ -246,15 +238,14 @@ private:
       /* Not a reference after all: put it back and keep going. */
       pos_ = start;
       out.push_back(text_[pos_++]);
-      return true;
+      return;
     }
     ++pos_; /* the semicolon */
     append_utf8(out, code);
-    return true;
   }
 
-  /* <!DOCTYPE ...>, with the internal subset in brackets and quotes that may
-   * contain either bracket or the closing angle. */
+  /* Skip <! ...> declarations and CDATA. Brackets protect embedded '>',
+   * and quoted strings can contain either bracket or the closing angle. */
   bool skip_declaration() {
     std::size_t brackets = 0;
     char quote = '\0';
@@ -338,21 +329,16 @@ private:
         return false;
       if (at_end())
         return fail();
-      if (looking_at("</")) {
+      if (eat("</")) {
         /* The two ends of a tag have to say the same thing: a file that does
          * not is one to refuse, not one to read half of. */
         std::string close;
-        if (!eat("</") || !name(close))
+        if (!name(close))
           return false;
         if (close != out.name)
           return fail();
         skip_space();
         return eat(">") ? true : fail();
-      }
-      if (looking_at("<![CDATA[")) {
-        if (!skip_to("]]>"))
-          return false;
-        continue;
       }
       if (looking_at("<")) {
         out.children.emplace_back();
@@ -374,13 +360,6 @@ private:
   std::uint8_t error_byte_ = 0;
   bool failed_ = false;
 };
-
-std::string_view Element::attribute(std::string_view key) const {
-  for (const auto &attribute : attributes)
-    if (attribute.name == key)
-      return attribute.value;
-  return {};
-}
 
 Document Document::parse(std::string_view text) {
   Document document;
