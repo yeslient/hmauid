@@ -131,12 +131,15 @@ against the first is what the wrapping costs in total.
 PROCESS/PGRP paths avoid the new hook. Self/zero targets and some invalid ioprio requests can also
 bypass `find_user`, so pending-window closure is not identical to observing every syscall invocation.
 Other kernel callers of `find_user` do enter the policy hook; this implementation has no caller
-whitelist. There is no permanent kprobe or syscall tracepoint on these paths. Symbol resolution uses
-temporary initialization probes, which are immediately unregistered.
+whitelist. With the inline tier in place there is no permanent kprobe or syscall tracepoint on these
+paths; the last-resort kprobe tier (below) registers one, and only when neither the inline hook nor
+the table entries could be installed. Symbol resolution uses temporary initialization probes, which
+are immediately unregistered.
 
 The table fallback instead substitutes the UID argument in its wrapper before calling the original
-syscall. Both mechanisms use the birth tag for caller identity. The inline mechanism receives an
-ordinary `kuid_t` argument and leaves the syscall's `pt_regs` untouched.
+syscall. The kprobe fallback makes that same substitution in the uid argument at `find_user()`'s
+entry. All three use the birth tag for caller identity. The inline mechanism receives an ordinary
+`kuid_t` argument and leaves the syscall's `pt_regs` untouched.
 
 A slot is patched only when the value in it is one this module resolved: the entry's own symbol, the
 64-bit implementation, the compat wrapper under either of its names, in both the plain and the
