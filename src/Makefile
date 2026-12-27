@@ -41,7 +41,7 @@ endif
 
 obj-m += tosya.o
 tosya-objs := main.o patch.o inline.o inline_entry.o inline_alloc.o status.o tag.o inline_hooks.o hooks.o \
-	table_hooks.o inode_hook.o dir_hook.o policy.o lsm.o netlink.o tiers.o
+	table_hooks.o kprobe_hooks.o inode_hook.o dir_hook.o policy.o lsm.o netlink.o tiers.o
 
 ifeq ($(strip $(LSE_HDR)$(SP_REG)$(KGDB_BRK)),)
 else
@@ -56,3 +56,5 @@ endif
 ccflags-y += -I$(MDIR)/include
 ccflags-y += -I$(MDIR)
 ccflags-y += -gz=none
+# No unwinder walks a module frame: the tables were dead weight in the ko.
+ccflags-y += -fno-unwind-tables -fno-asynchronous-unwind-tables

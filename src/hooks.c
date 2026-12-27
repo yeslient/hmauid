@@ -10,6 +10,7 @@
  *
  *   inline_hooks.c   short entry hooks for find_user / cap_task_fix_setuid
  *   table_hooks.c    the uid queries / the id setters in sys_call_table
+ *   kprobe_hooks.c   the uid queries through a kprobe on find_user, the last fallback
  *   lsm.c            the LSM hook the kernel hands both creds to
  */
 #include <linux/cred.h>

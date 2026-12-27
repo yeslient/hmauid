@@ -7,6 +7,13 @@ These changes have not been accepted as a stable release. The defaults in
 A build label identifies a build, not the tests it passed. Device results below
 apply only to the revisions tested.
 
+- The uid queries gained a third, last-resort mechanism: a kprobe on `find_user`
+  (order 25, after the inline hook and the syscall tables) that rewrites the
+  uid argument before the body runs; `uid_tier=kprobe` forces it. The module
+  also drops its unwind tables (`-fno-unwind-tables
+  -fno-asynchronous-unwind-tables`), which takes the dead `.init.eh_frame` and
+  its relocations out of every ko.
+
 - docs/LIFECYCLE.md is complete: three phases, each with the criterion that
   finds its failure, a measured run-phase section (idle cost, multi-user
   scope), and a boundaries table where every entry carries a proof, a cost or

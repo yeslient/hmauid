@@ -13,6 +13,7 @@
 
 extern const struct tosya_tier tosya_tier_uid_inline;
 extern const struct tosya_tier tosya_tier_uid_tables;
+extern const struct tosya_tier tosya_tier_uid_kprobe;
 extern const struct tosya_tier tosya_tier_setuid_inline;
 extern const struct tosya_tier tosya_tier_setuid_lsm;
 extern const struct tosya_tier tosya_tier_setuid_setters;
@@ -30,9 +31,9 @@ void tosya_tier_set_table(const struct tosya_tier *const *tiers, unsigned int n)
 
 #ifndef TOSYA_HOST_TEST
 static const struct tosya_tier *const g_tiers[] = {
-	&tosya_tier_uid_inline,	    &tosya_tier_uid_tables,
-	&tosya_tier_setuid_inline,  &tosya_tier_setuid_lsm,
-	&tosya_tier_setuid_setters,
+	&tosya_tier_uid_inline, &tosya_tier_uid_tables,
+	&tosya_tier_uid_kprobe, &tosya_tier_setuid_inline,
+	&tosya_tier_setuid_lsm, &tosya_tier_setuid_setters,
 };
 #else
 static const struct tosya_tier *const g_tiers[] = { NULL };

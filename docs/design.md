@@ -31,6 +31,7 @@ a family in that order until one installs; a mechanism that fails says so and th
 | --- | --- | --- | --- |
 | uid queries | 10 | `inline find_user` | an entry hook plus the original `find_user` body |
 | uid queries | 20 | `syscall tables` | the four entries in `sys_call_table` (and their 32-bit numbers) |
+| uid queries | 25 | `kprobe find_user` | a kprobe on `find_user` rewriting its uid argument before the body runs |
 | setuid | 10 | `inline cap_task_fix_setuid` | an entry hook plus the original capability callback |
 | setuid | 20 | `lsm task_fix_setuid` | the LSM hook itself, taken by replacing its pointer or static call |
 | setuid | 30 | `syscall setters` | the six setters in both syscall tables |
@@ -230,8 +231,9 @@ Diagnostics sit behind a static key (jump label): with the key off the branch is
 What the module is doing is also readable where a user looks: `KAUX_CMD_STATUS` answers with the
 entry counts for both tables, how many apk inodes are held and how many of an apply failed, which
 mechanism is in place for each of the two questions by name (`uid_tier`, `setuid_tier` -- "inline
-find_user", "syscall tables", "inline cap_task_fix_setuid", "lsm: cap_task_fix_setuid", "syscall
-setters", empty when nothing installed there), the geometry this module was built for, and the last
+find_user", "syscall tables", "kprobe find_user", "inline cap_task_fix_setuid",
+"lsm: cap_task_fix_setuid", "syscall setters", empty when nothing installed there), the geometry
+this module was built for, and the last
 failure. One name per family, written by the runner from the registry, is what makes that line
 answerable: the two used to report through different schemes, and the inline path filled the LSM
 field with the bare function name, so "inline cap_task_fix_setuid" and the LSM hook behind it read
