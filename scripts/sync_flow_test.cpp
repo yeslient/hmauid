@@ -10,6 +10,8 @@
 #include <deque>
 #include <fstream>
 #include <iostream>
+#include <ranges>
+#include <string_view>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -191,6 +193,24 @@ void package_xml(bool extra = false)
 
 std::string sync_log(Syncer &sync);
 
+// Compare the entire warning payload: missing=10 must not pass as missing=1.
+bool scan_summary_is(std::string_view log, std::string_view expected)
+{
+	constexpr std::string_view marker = "] ! APK scan issues: ";
+	bool found = false;
+	for (auto part : log | std::views::split('\n')) {
+		const std::string_view line{ part };
+		const auto end = line.find(']');
+		if (!line.starts_with("[sync-tool ") || end == line.npos ||
+		    !line.substr(end).starts_with(marker))
+			continue;
+		if (found || line.substr(end + marker.size()) != expected)
+			return false;
+		found = true;
+	}
+	return found;
+}
+
 void incomplete_apk_scan_preserves_published_set()
 {
 	reset();
@@ -212,22 +232,22 @@ void incomplete_apk_scan_preserves_published_set()
 	const auto held = root / "held-dir";
 	fs::rename(missing, held);
 	const auto missing_log = sync_log(sync);
-	assert(missing_log.contains("missing=1"));
+	assert(scan_summary_is(missing_log, "missing=1"));
 	assert(!missing_log.contains(missing.string()));
 	assert(!sync.sync_ok_ && retries == 1 && batches.empty());
 
 	reset();
 	fs::create_directory(missing);
 	const auto empty_log = sync_log(sync);
-	assert(empty_log.contains("no_apk=1"));
-	assert(!empty_log.contains("missing=1"));
+	assert(scan_summary_is(empty_log, "no_apk=1"));
+	assert(!empty_log.contains(missing.string()));
 	assert(!sync.sync_ok_ && retries == 1 && batches.empty());
 
 	reset();
 	write(missing / "a.apk");
 	write(missing / "b.apk");
 	const auto split_log = sync_log(sync);
-	assert(split_log.contains("ambiguous=1"));
+	assert(scan_summary_is(split_log, "ambiguous=1"));
 	assert(!split_log.contains(missing.string()));
 	assert(!sync.sync_ok_ && retries == 1 && batches.empty());
 	fs::remove_all(missing);
