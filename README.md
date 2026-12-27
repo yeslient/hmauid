@@ -1,5 +1,31 @@
 # Tosya
 
+**HMA UID Fake** is an experimental Android kernel module and a privileged
+userspace tool. It changes what applications can observe about installed
+packages and UIDs. It is not an Android security boundary or a guarantee of
+privacy. The current changes are [unreleased](CHANGELOG.md#unreleased).
+
+## Risks and limitations
+
+- **System access:** The software requires root and runs code in the kernel.
+  A failure can affect unrelated apps, crash the device or prevent it from booting.
+- **Sensitive data:** The tool reads installed-package metadata and configuration
+  rules. Diagnostic logs can expose package names, UIDs and paths. Do not share
+  raw logs or configuration files publicly.
+- **Compatibility:** Host tests do not establish device compatibility. No device
+  or kernel combination is certified for the unreleased changes. Known reader
+  limitations include lossy decoding of some two-byte non-ASCII ABX strings and
+  out-of-range integers in text XML. A CDATA edge case is suspected from source
+  inspection but has not been reproduced at runtime.
+- **Support:** No support is promised. A report should identify the exact
+  revision, Android and kernel versions, and the symptom, with identifiers removed.
+
+The code is licensed under [GPL-2.0](LICENSE). The external loader is a
+[third-party dependency](.gitmodules). The character article below has its own
+attribution and license at the end of this page.
+
+## About Tosya
+
 > *Тося*
 
 *This article is a stub. You can help the Z.A.T.O Wiki by expanding it.*

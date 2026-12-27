@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+These changes have not been accepted as a stable release. The defaults in
+[module.prop](module/module.prop) are fallback values, not a release declaration.
+A build label identifies a build, not the tests it passed. Device results below
+apply only to the revisions tested.
+
 - docs/LIFECYCLE.md is complete: three phases, each with the criterion that
   finds its failure, a measured run-phase section (idle cost, multi-user
   scope), and a boundaries table where every entry carries a proof, a cost or

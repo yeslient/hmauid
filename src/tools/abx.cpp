@@ -332,9 +332,7 @@ Reader::Event Reader::next() {
       return event;
     }
     default:
-      /* Comments, namespaces, CDATA and anything unknown: not part of a
-       * packages.xml document, so a stream containing one is not this format.
-       */
+      /* Unknown event code: the payload length is not known. */
       fail();
       return event;
     }

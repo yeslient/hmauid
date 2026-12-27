@@ -22,10 +22,10 @@ namespace tosya::abx {
  * length in modified UTF-8), every later one is a plain unsigned short index
  * into the table built so far.
  *
- * Only what this program needs is decoded: tags, their names, and attributes
- * with string or integer values. Anything else (bytes, floats, comments,
- * namespaces, a token that is not known at all) ends the stream with Bad: the
- * caller keeps whatever it had instead of acting on a half-read document.
+ * Comments and CDATA are skipped. Byte arrays, floats and doubles still
+ * produce Attribute events, but their payloads are skipped. Booleans are
+ * numeric (0 or 1). Unknown event codes or attribute types and truncated
+ * payloads yield Bad.
  */
 class Reader {
 public:

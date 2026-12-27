@@ -13,15 +13,14 @@
  * around them the damage a torn write or a foreign writer leaves behind - junk in
  * front, padding behind, an unfinished tag, attribute, comment or CDATA section.
  *
- * Two cases are tolerated rather than refused, on purpose: an entity the parser
- * does not know is kept as written, and a repeated attribute keeps its first
- * value. Refusing a whole package database over either would cost a device every
- * rule it has, and neither can be used to hide a package.
+ * Unknown entities stay literal. Repeated attributes produce separate events
+ * in source order; choosing a value is a consumer decision.
  */
 #include "packages_xml.hpp"
 
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <string_view>
@@ -215,13 +214,35 @@ void test_text_accepted()
 	accept_text("leading comment", "<!-- c -->" + decl + "<a/>", "a");
 	accept_text("trailing whitespace", "<a/>\n\n", "a");
 	accept_text("trailing comment", "<a/><!-- c -->", "a");
-	accept_text("cdata", "<a><![CDATA[<b/>]]></a>", "a");
 	accept_text("doctype",
 		    "<!DOCTYPE a [ <!ENTITY x \"y\"> ]><a b=\"&x;\"/>", "a");
-	accept_text("unknown entity kept", "<a b=\"x&foo;y\"/>", "a");
-	accept_text("duplicate attribute", "<a b=\"1\" b=\"2\"/>", "a");
 	accept_text("nested 20", nested(20), "a");
 	accept_text("nested 200", nested(200), "a");
+
+	/* Check the entire event stream, not just the opening tag. */
+	const auto check_a = [](const char *label, std::string_view xml,
+				std::initializer_list<std::string_view> values) {
+		using Kind = tosya::packages_xml::Event::Kind;
+		tosya::packages_xml::Reader reader{ bytes_of(xml) };
+		auto event = reader.next();
+		check(event.kind == Kind::StartTag && event.name == "a", true,
+		      label);
+		for (auto value : values) {
+			event = reader.next();
+			check(event.kind == Kind::Attribute &&
+				      event.name == "b" && event.value == value,
+			      true, label);
+		}
+		event = reader.next();
+		check(event.kind == Kind::EndTag && event.name == "a", true,
+		      label);
+		check(reader.next().kind == Kind::EndDocument &&
+			      !reader.failed(),
+		      true, label);
+	};
+	check_a("cdata", "<a><![CDATA[<b/>]]></a>", {});
+	check_a("unknown entity kept", "<a b=\"x&foo;y\"/>", { "x&foo;y" });
+	check_a("duplicate attribute", "<a b=\"1\" b=\"2\"/>", { "1", "2" });
 }
 
 void test_text_refused()
